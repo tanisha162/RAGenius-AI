@@ -53,7 +53,28 @@ class HybridRetriever:
             for doc in documents
         ]
 
-        if not any(tokenized_documents):
+        # Only chunks with searchable words go into the BM25 corpus.
+        # A chunk that is only punctuation / symbols (e.g. a page of
+        # dashes) tokenizes to an empty list: it carries no keywords,
+        # but BM25 still counts it as a document, inflating the
+        # corpus size N (and shrinking the average document length),
+        # which shifts IDF — a term in exactly half the inflated
+        # corpus scores IDF 0, so the keyword leg silently dropped
+        # real hits for it even though the term was right there in
+        # the documents. Keep the matching documents alongside so
+        # BM25 result indexes map back to the right chunk.
+        self._bm25_docs = [
+            doc for doc, tokens in zip(
+                documents, tokenized_documents
+            )
+            if tokens
+        ]
+        bm25_corpus = [
+            tokens for tokens in tokenized_documents
+            if tokens
+        ]
+
+        if not bm25_corpus:
             # A corpus with no searchable words at all — every chunk
             # is only punctuation / symbols (e.g. a page of dashes,
             # dots or bullet separators), so every token list is
@@ -66,7 +87,7 @@ class HybridRetriever:
             # the semantic leg alone instead of crashing.
             self.bm25 = None
         else:
-            self.bm25 = BM25Okapi(tokenized_documents)
+            self.bm25 = BM25Okapi(bm25_corpus)
 
 
     def invoke(self, query, config=None, **kwargs):
@@ -115,7 +136,12 @@ class HybridRetriever:
             ][:k]
 
             keyword_docs = [
-                self.documents[i]
+                # BM25 indexes run over the filtered corpus (only
+                # chunks with searchable words), so map them back
+                # through _bm25_docs — not self.documents, whose
+                # positions include the punctuation-only chunks
+                # that were left out.
+                self._bm25_docs[i]
                 for i in top_indexes
             ]
 
